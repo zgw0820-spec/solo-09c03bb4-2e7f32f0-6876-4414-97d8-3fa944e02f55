@@ -14,6 +14,13 @@ def _env_float(name: str, default: float) -> float:
         return default
 
 
+def _env_int(name: str, default: int) -> int:
+    try:
+        return int(os.environ.get(name, str(default)))
+    except (TypeError, ValueError):
+        return default
+
+
 def _read_service_account_token() -> str | None:
     """容器内运行时，读取 Kubernetes ServiceAccount 挂载的令牌。"""
     token_file = os.environ.get(
@@ -41,6 +48,11 @@ class Settings:
     db_path: str = os.environ.get("DB_PATH", "data/shard_verify.db")
     k8s_api_base: str = os.environ.get("K8S_API_BASE", "http://127.0.0.1:8080").rstrip("/")
     k8s_timeout_seconds: float = _env_float("K8S_TIMEOUT_SECONDS", 5.0)
+    # Pod 清单读取合批：首个请求创建批次后最多等待该秒数凑批，超时即开始读取；
+    # 已开始读取的批次不再接收新请求。设为 0 关闭合批（每请求各自读取，便于对照）。
+    pod_batch_max_wait_seconds: float = _env_float("POD_BATCH_MAX_WAIT_SECONDS", 0.2)
+    # 单批最多容纳的核对请求数；凑满后领导者立即提前开读，不再等待窗口结束。
+    pod_batch_max_size: int = _env_int("POD_BATCH_MAX_SIZE", 32)
     k8s_bearer_token: str | None = os.environ.get("K8S_BEARER_TOKEN") or _read_service_account_token()
     k8s_ca_file: str | None = _default_ca_file()
     # 样例/演示用途：允许清空暂存区。生产环境可置 0 关闭。

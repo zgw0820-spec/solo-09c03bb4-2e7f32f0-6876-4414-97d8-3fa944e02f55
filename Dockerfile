@@ -23,7 +23,9 @@ USER appuser
 
 ENV DB_PATH=/data/shard_verify.db \
     K8S_API_BASE=http://k8s-sample:8080 \
-    K8S_TIMEOUT_SECONDS=5
+    K8S_TIMEOUT_SECONDS=5 \
+    POD_BATCH_MAX_WAIT_SECONDS=0.2 \
+    POD_BATCH_MAX_SIZE=32
 
 EXPOSE 8000
 

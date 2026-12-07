@@ -101,25 +101,57 @@ def make_report(
 
 
 class FakeK8s:
-    def __init__(self, job: dict[str, Any] | None = None, pods: list[dict[str, Any]] | None = None,
-                 error: Exception | None = None):
+    def __init__(
+        self,
+        job: dict[str, Any] | None = None,
+        pods: list[dict[str, Any]] | None = None,
+        error: Exception | None = None,
+        *,
+        extra_jobs: dict[str, dict[str, Any]] | None = None,
+        namespace_pods: list[dict[str, Any]] | None = None,
+        pod_read_error: Exception | None = None,
+    ):
         self.job = job
         self.pods = pods or []
         self.error = error
+        # 多 Job 场景：job_name -> job 对象
+        self.extra_jobs = extra_jobs or {}
+        # 命名空间级清单读取的返回（合批路径）；None 时退回 self.pods
+        self.namespace_pods = namespace_pods
+        # 仅让 Pod 清单读取失败（Job 读取仍成功），用于合批失败隔离测试
+        self.pod_read_error = pod_read_error
         self.job_calls: list[tuple[str, str]] = []
         self.pod_calls: list[tuple[str, str]] = []
+        self.namespace_calls: list[str] = []
 
     def get_job(self, namespace: str, job_name: str) -> dict[str, Any]:
         self.job_calls.append((namespace, job_name))
         if self.error is not None:
             raise self.error
+        if job_name in self.extra_jobs:
+            return self.extra_jobs[job_name]
         if self.job is None:
+            from app.k8s_client import JobNotFound
+            raise JobNotFound(f"Job {namespace}/{job_name} not found")
+        if self.job["metadata"]["name"] != job_name:
             from app.k8s_client import JobNotFound
             raise JobNotFound(f"Job {namespace}/{job_name} not found")
         return self.job
 
+    def list_namespace_pods(self, namespace: str) -> list[dict[str, Any]]:
+        self.namespace_calls.append(namespace)
+        if self.pod_read_error is not None:
+            raise self.pod_read_error
+        if self.error is not None:
+            raise self.error
+        if self.namespace_pods is not None:
+            return [dict(p) for p in self.namespace_pods]
+        return [dict(p) for p in self.pods]
+
     def list_pods_for_job(self, namespace: str, job_name: str) -> list[dict[str, Any]]:
         self.pod_calls.append((namespace, job_name))
+        if self.pod_read_error is not None:
+            raise self.pod_read_error
         if self.error is not None:
             raise self.error
         return self.pods

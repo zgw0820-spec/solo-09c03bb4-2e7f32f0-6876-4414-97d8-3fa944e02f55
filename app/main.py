@@ -9,6 +9,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 
+from .batcher import PodReadBatcher
 from .config import Settings, get_settings
 from .db import ReportStore
 from .k8s_client import K8sClient
@@ -23,6 +24,7 @@ def create_app(
     *,
     store: ReportStore | None = None,
     k8s: K8sClient | None = None,
+    pod_batcher: PodReadBatcher | None = None,
 ) -> FastAPI:
     settings = settings or get_settings()
     store = store or ReportStore(settings.db_path)
@@ -34,13 +36,29 @@ def create_app(
         bearer_token=settings.k8s_bearer_token,
         verify=settings.k8s_verify,
     )
+    own_batcher = pod_batcher is None
+    # 同命名空间 Pod 清单读取合批：窗口与批量上限均可经环境变量配置；
+    # POD_BATCH_MAX_WAIT_SECONDS=0 时退化为逐请求读取（便于演示对照/关闭能力）。
+    pod_batcher = pod_batcher or PodReadBatcher(
+        k8s,
+        max_wait_seconds=settings.pod_batch_max_wait_seconds,
+        max_batch_size=settings.pod_batch_max_size,
+    )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        logger.info("shard-verify starting; db=%s k8s=%s", settings.db_path, settings.k8s_api_base)
+        logger.info(
+            "shard-verify starting; db=%s k8s=%s pod_batch_wait=%ss max_size=%s",
+            settings.db_path,
+            settings.k8s_api_base,
+            settings.pod_batch_max_wait_seconds,
+            settings.pod_batch_max_size,
+        )
         try:
             yield
         finally:
+            if own_batcher:
+                pod_batcher.close()
             if own_k8s:
                 k8s.close()
 
@@ -63,6 +81,7 @@ def create_app(
     app.state.settings = settings
     app.state.store = store
     app.state.k8s = k8s
+    app.state.pod_batcher = pod_batcher
 
     @app.get("/healthz", tags=["meta"])
     def healthz() -> dict[str, Any]:
@@ -75,13 +94,37 @@ def create_app(
             "demo_mode": settings.demo_mode,
             "k8s_api_base": settings.k8s_api_base,
             "admin_reset_enabled": settings.admin_reset_enabled,
+            "pod_list_batching": {
+                "enabled": settings.pod_batch_max_wait_seconds > 0,
+                "max_wait_seconds": settings.pod_batch_max_wait_seconds,
+                "max_batch_size": settings.pod_batch_max_size,
+                "scope": "namespace",
+                "rule": "同命名空间窗口内的核对共享一次 Pod 清单读取；已开始读取的批次不再接收新请求",
+            },
             "rules": [
                 "expected indices = 0..spec.completions-1 for Indexed Job",
                 "only Succeeded pods with matching pod UID, Job owner UID and index count",
                 "every expected index needs >=1 successful pod even if Job is Complete",
                 "all successful pods at one index must report and share one digest",
                 "control-plane unreachable => pending_verification while reports keep being accepted",
+                "pod list reads are coalesced per namespace; each verification still filters by its own job-name label",
             ],
+        }
+
+    @app.get("/api/v1/metrics", tags=["meta"])
+    def pod_batch_metrics() -> dict[str, Any]:
+        """Pod 清单读取合批的观测指标：各命名空间累计读取次数、拉回 Pod 数、失败次数。"""
+        per_namespace = pod_batcher.metrics()
+        totals = {"pod_list_calls": 0, "pods_returned": 0, "failed_reads": 0}
+        for counters in per_namespace.values():
+            for key in totals:
+                totals[key] += counters.get(key, 0)
+        return {
+            "batching_enabled": settings.pod_batch_max_wait_seconds > 0,
+            "max_wait_seconds": settings.pod_batch_max_wait_seconds,
+            "max_batch_size": settings.pod_batch_max_size,
+            "per_namespace": per_namespace,
+            "totals": totals,
         }
 
     @app.post("/api/v1/reports", response_model=dict, status_code=201, tags=["reports"])
@@ -124,6 +167,14 @@ def create_app(
         counts = store.reset(namespace=namespace, job_name=job_name)
         return ResetResult(reset=True, **counts)
 
+    @app.post("/api/v1/admin/metrics/reset", tags=["admin"])
+    def reset_pod_metrics() -> dict[str, Any]:
+        """清零 Pod 清单读取计数（演示/自测用，便于同批与错峰对照）。"""
+        if not settings.admin_reset_enabled:
+            raise HTTPException(status_code=403, detail="admin reset is disabled")
+        pod_batcher.reset_metrics()
+        return {"reset": True, "metrics": pod_batcher.metrics()}
+
     def _verify(namespace: str, job_name: str) -> tuple[dict[str, Any], int]:
         result, status = run_verification(
             store,
@@ -131,6 +182,7 @@ def create_app(
             namespace,
             job_name,
             k8s_endpoint=settings.k8s_api_base,
+            pod_reader=pod_batcher,
         )
         if status == 404:
             raise HTTPException(status_code=404, detail=result)

@@ -374,7 +374,7 @@ def build_state(scenario: str = "all") -> dict[str, Any]:
         jobs, pods = SCENARIO_BUILDERS[scenario]()
     else:
         raise KeyError(f"unknown scenario: {scenario}")
-    return {"scenario": scenario, "outage": False, "jobs": jobs, "pods": pods}
+    return {"scenario": scenario, "outage": False, "pod_outage": False, "jobs": jobs, "pods": pods}
 
 
 def clone_state(state: dict[str, Any]) -> dict[str, Any]:

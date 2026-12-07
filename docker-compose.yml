@@ -2,9 +2,11 @@
 #
 # 快速开始：
 #   docker compose up --build            # 启动 api(:8000) 与 k8s-sample(:8080)
-#   python3 scripts/demo.py              # 宿主机跑演示（默认连 127.0.0.1）
+#   python3 scripts/demo.py              # 宿主机跑核对规则演示（默认连 127.0.0.1）
+#   python3 scripts/demo_batching.py     # 宿主机跑 Pod 清单合批演示（同批/错峰/失败恢复）
 # 或在容器内跑演示：
 #   docker compose --profile demo run --rm demo
+#   docker compose --profile demo run --rm demo-batching
 #
 # 断连恢复的真实进程级演示：
 #   docker compose stop k8s-sample      # 核对 -> pending_verification，上报仍可接收
@@ -48,6 +50,10 @@ services:
       # 容器网络内通过服务名访问样例 K8s API
       K8S_API_BASE: "http://k8s-sample:8080"
       K8S_TIMEOUT_SECONDS: "5"
+      # Pod 清单读取合批：同命名空间首个核对请求最多等待 0.2s 凑批，
+      # 凑满 32 个提前开读；已开始读取的批次不再接收新请求。设 0 可关闭合批。
+      POD_BATCH_MAX_WAIT_SECONDS: "0.2"
+      POD_BATCH_MAX_SIZE: "32"
       DB_PATH: "/data/shard_verify.db"
       ADMIN_RESET_ENABLED: "1"
       DEMO_MODE: "1"
@@ -81,6 +87,26 @@ services:
       SHARD_API_BASE: "http://shard-verify-api:8000"
       MOCK_BASE: "http://k8s-sample:8080"
     command: ["python", "scripts/demo.py"]
+    restart: "no"
+
+  # 一次性合批演示容器：同批/错峰 Pod 查询次数对照 + 清单读取失败恢复。
+  demo-batching:
+    image: shard-gate:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
+    profiles: ["demo"]
+    depends_on:
+      shard-verify-api:
+        condition: service_healthy
+      k8s-sample:
+        condition: service_healthy
+    environment:
+      SHARD_API_BASE: "http://shard-verify-api:8000"
+      MOCK_BASE: "http://k8s-sample:8080"
+      # 需与 shard-verify-api 的 POD_BATCH_MAX_WAIT_SECONDS 保持一致
+      BATCH_WAIT_S: "0.2"
+    command: ["python", "scripts/demo_batching.py"]
     restart: "no"
 
 volumes:

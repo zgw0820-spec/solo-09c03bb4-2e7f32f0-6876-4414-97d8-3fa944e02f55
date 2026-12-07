@@ -10,6 +10,9 @@ cd "$ROOT"
 export DB_PATH="${DB_PATH:-$ROOT/data/shard_verify.db}"
 export K8S_API_BASE="${K8S_API_BASE:-http://127.0.0.1:8080}"
 export K8S_TIMEOUT_SECONDS="${K8S_TIMEOUT_SECONDS:-5}"
+# Pod 清单读取合批：首个请求最多等待该秒数凑批；设 0 关闭合批做对照。
+export POD_BATCH_MAX_WAIT_SECONDS="${POD_BATCH_MAX_WAIT_SECONDS:-0.2}"
+export POD_BATCH_MAX_SIZE="${POD_BATCH_MAX_SIZE:-32}"
 
 mkdir -p "$ROOT/data" "$ROOT/logs"
 

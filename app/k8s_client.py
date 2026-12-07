@@ -94,6 +94,35 @@ class K8sClient:
             not_found_message=f"Job {namespace}/{job_name} 不存在于 Kubernetes API",
         )
 
+    def list_namespace_pods(self, namespace: str) -> list[dict[str, Any]]:
+        """读取整个命名空间的 Pod 清单（不带 labelSelector）。
+
+        合批场景下同命名空间多个 Job 的核对共享这一次读取，各核对随后仍按
+        自己的 job-name 标签范围在内存中过滤；错误语义与 job 级列举完全一致。
+        """
+        path = f"/api/v1/namespaces/{namespace}/pods"
+        try:
+            response = self._client.get(path)
+        except httpx.TimeoutException as exc:
+            raise ControlPlaneUnavailable(f"请求 Pod 列表超时: {exc}", error_type="timeout") from exc
+        except httpx.TransportError as exc:
+            raise ControlPlaneUnavailable(f"无法连接 Kubernetes API ({self.base_url}): {exc}", error_type="connect") from exc
+
+        if response.status_code >= 500:
+            raise ControlPlaneUnavailable(
+                f"Pod 列表 API 返回 {response.status_code}: {response.text[:300]}",
+                error_type=f"http_{response.status_code}",
+            )
+        if response.status_code == 404:
+            raise JobNotFound(f"命名空间 {namespace} 不存在")
+        if response.status_code >= 400:
+            raise K8sAPIError(
+                f"Pod 列表 API 返回 {response.status_code}: {response.text[:300]}",
+                status_code=response.status_code,
+            )
+        data = response.json()
+        return list(data.get("items", []))
+
     def list_pods_for_job(self, namespace: str, job_name: str) -> list[dict[str, Any]]:
         path = f"/api/v1/namespaces/{namespace}/pods"
         try:
